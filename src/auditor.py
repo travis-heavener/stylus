@@ -3,6 +3,7 @@ from pathlib import Path
 
 from config import get_config
 from logger import *
+from tools import get_public_path
 
 class _AuditorHTMLParser(HTMLParser):
     def __init__(self):
@@ -69,15 +70,9 @@ def audit_html(html_files: tuple[str]) -> None:
         if not parser.has_charset:
             fail_with_msg("Missing meta charset=\"UTF-8\"")
 
-        # Verify canonical tag
+        # Derive expected canonical URL from public output path
         rel_posix = Path(file).relative_to(config.output_dir).as_posix()
-        short_path = "/" + rel_posix
-
-        # Remove index file suffixes
-        for suffix in config.index_files:
-            if short_path.endswith(suffix):
-                short_path = short_path.removesuffix(suffix)
-                break
+        short_path = get_public_path("/" + rel_posix, config.index_files)
 
         if short_path not in config.canonical_ignore:
             canonical = config.base_address + short_path.removeprefix("/")

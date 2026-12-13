@@ -1,114 +1,178 @@
+from dataclasses import replace
 from datetime import datetime
-import os
+from html import escape
 from pathlib import Path
 import re
+from uuid import uuid4
 
+from collections_data import Entry, check_data_path
 from config import get_config
 from exception import StylusException
-from logger import *
-from tools import vlog, DATETIME_PATTERN, TEXTFILE_PATTERN, resolve_text_file_path, get_component_name
+from tools import ComponentSource, DATETIME_PATTERN, TEXTFILE_PATTERN, resolve_text_file_path
 
-# Injects HTML into the pseudo-element components
-def inject_html(updated_build_files: tuple[str]) -> None:
-    config = get_config()
 
-    # Read all components
-    components = {
-        get_component_name(p, config.components_dir): p.read_text()
-        for p in Path(config.components_dir).rglob("*")
-        if p.is_file() and p.suffix.lower() in (".html", ".htm")
-    }
+# ==== Component directive patterns ====
 
-    # Replace pseudo-components in components
-    for key in components.keys():
-        # Inject pseudo-components AFTER components
-        components[key] = inject_pseudos(None, components[key], component_name=key)
+_DIRECTIVE = re.compile(
+    r'(?P<indent>^[ \t]*)?<\$\s*(?:'
+    r'(?P<component>[^:"\x27\s/>]+)|'
+    r'(?P<value>Value|HtmlFile)\s*:\s*"(?P<key>[^"]+)"|'
+    r'Each\s*:\s*"(?P<collection>[^"]+)"\s*,\s*"(?P<template>[^"]+)"'
+    r')\s*/\s*>', re.MULTILINE
+)
+_UNRESOLVED = re.compile(r"<\$\s*([^>]+?)\s*/?\s*>")
 
-    # Precompile pattern: match any component name (not pseudo-components which have colons)
-    components_pattern = re.compile(
-        r"(.*?)<\$\s*([^:\"'\s/>]+)\s*\/\s*>",
-        flags=re.MULTILINE
-    )
 
-    comp_ref_pattern = re.compile(r"<\$\s*([^:\"'\s/>]+)\s*\/\s*>")
-    comp_refs = {
-        name: [m.strip() for m in comp_ref_pattern.findall(content)]
-        for name, content in components.items()
-    }
+# ==== Scoped HTML rendering ====
 
-    # Shorthand to Regex replace elements
-    def comp(m: re.Match) -> str:
-        comp_name = m.group(2).strip()
-        if comp_name not in components:
-            raise KeyError(comp_name)
+class HtmlRenderer:
+    def __init__(self, collections: dict[str, list[Entry]], components: dict[str, ComponentSource]):
+        self.config = get_config()
+        self.collections = collections
+        self.components = components
+        self.prepared = {}
 
-        # Fix indents
-        if str.isspace(m.group(1)):
-            indent = m.group(1).replace("\n", "")
-            return indent + components[ comp_name ].replace("\n", f"\n{indent}")
-        else:
-            # No indents
-            return m.group(1) + components[ comp_name ]
+        # Verify template names even for empty collections
+        for spec in self.config.collections.values():
+            self._component(spec["template"])
 
-    # Find each build file in the subtree
-    for file_name in updated_build_files:
-        file = Path(file_name)
-        body = file.read_text()
+    def _component(self, name: str) -> str:
+        if name not in self.components:
+            raise StylusException(f"Invalid component: {name!r}")
+        return self.components[name].text
 
-        # Detect circular component references before expansion to prevent exponential memory growth (N1)
-        visited = set()
-        rec_set = set()
+    # Returns rendered HTML for one collection entry
+    def render_entry(self, entry: Entry) -> str:
+        body, _ = self.render(self._component(entry.template), entry.path, entry)
+        return body
 
-        def detect_cycle(comp_name: str) -> bool:
-            visited.add(comp_name)
-            rec_set.add(comp_name)
+    def render(self, body: str, path: Path, entry: Entry | None = None) -> tuple[str, bool]:
+        stack = (entry.template,) if entry else ()
+        fragments = []
+        marker = None
+        uses_collection = False
 
-            for ref in comp_refs.get(comp_name, []):
-                if ref not in components:
-                    continue
-                if ref in rec_set:
-                    return True
-                if ref not in visited:
-                    if detect_cycle(ref):
-                        return True
+        # Resolve URLs and nested fields from current entry
+        def resolve(key: str, context: Entry | None):
+            if context is None:
+                raise StylusException(f"'{key}' requires a collection entry")
+            if key == "route.url":
+                return context.url
+            if key == "route.canonical":
+                return context.canonical
 
-            rec_set.remove(comp_name)
-            return False
+            namespace, *fields = key.split(".")
+            value = context.item
+            if namespace != "item":
+                raise StylusException(f"Unknown collection field: {key!r}")
 
-        for ref in comp_ref_pattern.findall(body):
-            ref = ref.strip()
-            if ref in components and ref not in visited:
-                if detect_cycle(ref):
-                    raise StylusException(f"Circular component reference detected in {file}")
+            for field in fields:
+                if not isinstance(value, dict) or field not in value:
+                    raise StylusException(f"Unknown collection field: {key!r}")
+                value = value[field]
+            return value
 
-        # Recursively replace component references with cycle detection (N1)
-        depth = 0
-        max_depth = 50
-        while components_pattern.search(body):
-            depth += 1
-            if depth > max_depth:
-                raise StylusException(f"Circular component reference detected in {file}")
-            try:
-                body = components_pattern.sub( comp, body )
-            except KeyError as e:
-                raise StylusException(f"Invalid component: {e}")
+        # Expand nested components w/ cycle detection
+        def component(name: str, context: Entry | None, ancestors: tuple[str, ...]) -> str:
+            if name in ancestors or len(ancestors) >= 50:
+                raise StylusException(f"Circular or excessively nested component reference: {name!r}")
 
-        # Inject pseudo-components that may be hiding in html file
-        body = inject_pseudos(str(file), body)
+            # Cache context-independent pseudo expansion once per build
+            if name not in self.prepared:
+                self.prepared[name] = inject_pseudos(None, self._component(name), component_name=name)
 
-        # Check for any remaining unknown components or pseudo-components
-        leftover = re.search(r'<\$\s*([^>]+?)\s*\/?\s*>', body)
-        if leftover:
-            raw = leftover.group(1).strip().removesuffix("/").strip()
-            raise StylusException(f"Invalid component: '{raw}'")
+            return expand(self.prepared[name], context, (*ancestors, name))
 
-        # Write back to file
-        file.write_text(body)
+        # Dispatch directives while preserving component indentation
+        def expand(source: str, context: Entry | None, ancestors: tuple[str, ...]) -> str:
+            def directive(match: re.Match) -> str:
+                nonlocal marker, uses_collection
 
-        # Log if verbose
-        vlog(f"Built {file}")
+                if name := match["component"]:
+                    rendered = component(name, context, ancestors)
 
-# Injects pseudo-components into the HTML
+                elif name := match["collection"]:
+                    # Track named collections for subsequent incremental builds
+                    template = match["template"]
+                    self._component(template)
+
+                    if name in self.collections:
+                        uses_collection = True
+                        items = self.collections[name]
+                    elif name == "item" or name.startswith("item."):
+                        # Bind array element while preserving article route
+                        values = resolve(name, context)
+                        if not isinstance(values, list):
+                            raise StylusException(f"Expected an array for Each: {name!r}")
+                        items = (replace(context, item=value) for value in values)
+                    else:
+                        raise StylusException(f"Unknown collection: {name!r}")
+
+                    rendered = "\n".join(
+                        component(template, item, ancestors) for item in items
+                    )
+
+                else:
+                    key = match["key"]
+                    value = resolve(key, context)
+
+                    if match["value"] == "Value":
+                        if not isinstance(value, (str, int, float, bool)):
+                            raise StylusException(f"Expected a scalar for Value: {key!r}")
+                        rendered = escape(str(value), quote=True)
+                    else:
+                        if not isinstance(value, str) or not value.strip() or Path(value).anchor:
+                            raise StylusException(f"Expected a relative file path for HtmlFile: {key!r}")
+
+                        # Resolve fragment inside collection data directory
+                        root = context.data_file.parent
+                        fragment_path = (root / value).resolve()
+                        if not fragment_path.is_relative_to(root):
+                            raise StylusException(f"HtmlFile escapes the collection data directory: {value!r}")
+                        check_data_path(fragment_path, self.config)
+
+                        # Read only regular HTML fragments
+                        if fragment_path.suffix.lower() not in (".html", ".htm"):
+                            raise StylusException(f"HtmlFile requires an .html or .htm fragment: {value!r}")
+                        if not fragment_path.is_file():
+                            raise StylusException(
+                                f"Cannot read HtmlFile {fragment_path}: expected a regular file"
+                            )
+
+                        try:
+                            fragment = fragment_path.read_text(encoding="utf-8")
+                        except (OSError, UnicodeError) as e:
+                            raise StylusException(f"Cannot read HtmlFile {fragment_path}: {e}") from e
+
+                        # Hold raw fragment until directive processing finishes
+                        if marker is None:
+                            marker = f"__stylus_html_{uuid4().hex}_"
+                        rendered = f"{marker}{len(fragments)}__"
+                        fragments.append(fragment)
+
+                indent = match["indent"] or ""
+                return indent + rendered.replace("\n", "\n" + indent)
+
+            return _DIRECTIVE.sub(directive, source)
+
+        try:
+            # Expand directives before checking for unresolved syntax
+            body = inject_pseudos(str(path), expand(body, entry, stack))
+            if leftover := _UNRESOLVED.search(body):
+                raw = leftover.group(1).strip().removesuffix("/").strip()
+                raise StylusException(f"Invalid component: {raw!r}")
+
+            # Restore literal HTML without changing fragment indentation
+            if marker is not None:
+                body = re.sub(marker + r"(\d+)__", lambda m: fragments[int(m[1])], body)
+
+            return body, uses_collection
+        except StylusException as e:
+            raise StylusException(f"{path}: {e.msg}") from e
+
+
+# ==== Legacy pseudo-components and cache busting ====
+
 __cachebust_attr_pattern = re.compile( r"""\$stylus-cache-bust-([A-Za-z_:][\w:.-]*)\s*=\s*(["'])((?:\\.|(?!\2).)*)\2""" )
 def inject_pseudos(current_path: str | None, body: str, component_name: str | None = None) -> str:
     config = get_config()

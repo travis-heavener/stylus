@@ -29,6 +29,30 @@ While you are able to use absolute paths, you may use relative paths which resol
 
 It is recommended to place this outside of `inputDir` to prevent extra text files from appearing in the final build output.
 
+### collections: object (optional)
+
+Render one page per entry in a JSON array. Entries with `"draft": true` are skipped.
+
+```json
+"collections": {
+    "blog": {
+        "data": "blog/entries.json",
+        "template": "Blog.PostPage",
+        "output": "blog/{slug}/index.html"
+    }
+}
+```
+
+- `data` is a UTF-8 JSON file resolved relative to the config. Keep it and its fragments outside the input, output, and backup directories.
+- `template` names a component in `componentsDir`.
+- `output` is relative to `outputDir` and uses a configured build extension. Each `{field}` takes a lowercase ASCII slug. Paths and URLs must be unique, and `baseAddress` must be an absolute HTTP(S) URL.
+
+Use these directives in collection templates and components:
+
+- `<$ Value:"item.title" />` escapes text for HTML and ordinary quoted text attributes. For links, use `route.url` or `route.canonical`.
+- `<$ HtmlFile:"item.bodyFile" />` inserts a trusted UTF-8 `.html` or `.htm` fragment verbatim. The file must resolve inside the JSON file's directory.
+- `<$ Each:"blog","Blog.PostCard" />` renders published entries in JSON order, including on ordinary pages. `<$ Each:"item.tags","Blog.Tag" />` loops over an entry array, binding `item` to each element and keeping the article's `route`.
+
 ### buildExtensions: array[string]
 
 Specifies a list of file extensions to run through the compiler and HTML auditor.

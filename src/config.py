@@ -75,11 +75,11 @@ class _Config:
         global _new_directories
         _new_directories.clear()
 
-        # Save the parent directory of the config.json file
-        self._config_file_parent_dir = Path(new_path).resolve().parent
+        # Resolve config directory before loading relative paths
+        self.config_dir = Path(new_path).resolve().parent
 
         # Store build manifest alongside config file
-        self.manifest_path = str(self._config_file_parent_dir / "build-manifest.json")
+        self.manifest_path = str(self.config_dir / "build-manifest.json")
 
         # Load json
         with open(new_path, "r") as f:
@@ -88,13 +88,13 @@ class _Config:
         # Init self
         try:
             # Load path fields
-            self.input_dir = _validate_dir_path( self._config_file_parent_dir, data, "inputDir" )
-            self.output_dir = _validate_dir_path( self._config_file_parent_dir, data, "outputDir", make_if_missing=True )
-            self.components_dir = _validate_dir_path( self._config_file_parent_dir, data, "componentsDir" )
-            self.text_files_dir = _validate_dir_path( self._config_file_parent_dir, data, "textFilesDir" )
+            self.input_dir = _validate_dir_path( self.config_dir, data, "inputDir" )
+            self.output_dir = _validate_dir_path( self.config_dir, data, "outputDir", make_if_missing=True )
+            self.components_dir = _validate_dir_path( self.config_dir, data, "componentsDir" )
+            self.text_files_dir = _validate_dir_path( self.config_dir, data, "textFilesDir" )
 
             # Buffer staging directory
-            self.backup_dir = os.path.abspath( self._config_file_parent_dir / "stylus-tmp" )
+            self.backup_dir = os.path.abspath( self.config_dir / "stylus-tmp" )
 
             # Verify directory fields are non-nested
             nested_paths = _get_nested_paths(
@@ -143,6 +143,18 @@ class _Config:
             # HTML auditor
             self.html_lang = data["htmlLang"]
             self.canonical_ignore: list[str] = data["canonicalIgnore"]
+
+            # Validate collection declarations
+            self.collections = data.get("collections", {})
+            if not isinstance(self.collections, dict):
+                raise ValueError("Expected an object for collections")
+
+            for name, collection in self.collections.items():
+                if not name or not isinstance(collection, dict) or any(
+                    not isinstance(collection.get(key), str) or not collection[key].strip()
+                    for key in ("data", "template", "output")
+                ):
+                    raise ValueError(f"Collection {name!r} requires data, template, and output strings")
 
             # Load manifest inside protected block before clearing _new_directories (N9)
             self.manifest = Manifest(self.manifest_path)

@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import filecmp
 import hashlib
@@ -20,6 +21,12 @@ def resolve_text_file_path(text_files_dir: str, path: str) -> Path:
     if not p.is_absolute():
         p = Path(text_files_dir) / p
     return p.resolve()
+
+# Returns public path w/ configured index filename removed
+def get_public_path(relative: str, index_files: tuple[str, ...]) -> str:
+    name = relative.rsplit("/", 1)[-1]
+    return relative.removesuffix(name) if name in index_files else relative
+
 
 def get_component_name(p: Path, components_dir: str | Path) -> str:
     rel = p.relative_to(components_dir)
@@ -210,8 +217,42 @@ def copy_if_newer(src: str, dest: str) -> str:
     vlog(f"Copied {src} --> {dest}")
     return shutil.copy2(src, dest)
 
-# Used to copy the new source
-def copy_source() -> tuple[str] | None:
+# ==== Component snapshot ====
+
+@dataclass(frozen=True)
+class ComponentSource:
+    text: str
+    mtime: float  # Seconds since Unix epoch
+    digest: str  # SHA-256 of source bytes
+
+
+# Returns component text and fingerprints from one source read
+def read_components() -> dict[str, ComponentSource]:
+    root = Path(get_config().components_dir)
+    components = {}
+
+    for path in root.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in (".html", ".htm"):
+            continue
+
+        # Preserve raw bytes for hashing and normalize line endings for rendering
+        try:
+            contents = path.read_bytes()
+            components[get_component_name(path, root)] = ComponentSource(
+                contents.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"),
+                path.stat().st_mtime,
+                hashlib.sha256(contents).hexdigest(),
+            )
+        except (OSError, UnicodeError) as e:
+            raise StylusException(f"Failed to read component file '{path}': {e}") from e
+
+    return components
+
+
+# ==== Source copy and invalidation ====
+
+# Returns outputs copied from source
+def copy_source(generated_paths: set[str], components: dict[str, ComponentSource]) -> tuple[str, ...]:
     global _backup_established, _initial_output_existed
     config = get_config()
     manifest = config.manifest
@@ -228,20 +269,10 @@ def copy_source() -> tuple[str] | None:
     _all_dependent_textfiles.clear()
     _all_referenced_datetime_fmts.clear()
 
-    # Discover all component files (N4: cross-platform path handling)
-    comp_files = [p for p in Path(config.components_dir).rglob("*") if p.is_file() and p.suffix.lower() in (".html", ".htm")]
-    current_components: dict[str, float] = {}
-    current_comp_hashes: dict[str, str] = {}
-    comp_contents: dict[str, str] = {}
-    for p in comp_files:
-        key = get_component_name(p, config.components_dir)
-        current_components[key] = p.stat().st_mtime
-        try:
-            content_bytes = p.read_bytes()
-            comp_contents[key] = content_bytes.decode("utf-8", errors="replace")
-            current_comp_hashes[key] = hashlib.sha256(content_bytes).hexdigest()
-        except Exception as e:
-            raise StylusException(f"Failed to read component file '{p}': {e}") from e
+    # Reuse component snapshot for incremental dependency checks
+    current_components = {name: source.mtime for name, source in components.items()}
+    current_comp_hashes = {name: source.digest for name, source in components.items()}
+    comp_contents = {name: source.text for name, source in components.items()}
 
     global _datetime_components, _comp_datetime_fmts, _comp_textfiles, _components_changed
     _datetime_components = set()
@@ -356,6 +387,9 @@ def copy_source() -> tuple[str] | None:
             _sync_datetime_manifest()
             log("Cleaned existing build content.")
         else: # Build path matches manifest & not a force rebuild
+            # Retire generated files before copying new sources
+            manifest.prune_generated(config.output_dir, generated_paths)
+
             # Copy only updated
             shutil.copytree(config.input_dir, config.output_dir, copy_function=copy_if_newer, dirs_exist_ok=True)
             manifest.set_components(current_components)
@@ -365,11 +399,6 @@ def copy_source() -> tuple[str] | None:
 
             if len(manifest.files_updated) > 0:
                 log("Updated modified build content.")
-            else:
-                log("Already up-to-date (-f to force rebuild).")
-
-                # Mark as unchanged
-                return None
     else: # Output directory doesn't exist, create new manifest
         # Fresh copy
         manifest.clear()
@@ -444,10 +473,7 @@ def build_sitemap(sitemap_path: str, files: tuple[str]) -> None:
 
             # Remove index.html if needed
             if config.truncate_sitemap_index_files:
-                for suffix in config.index_files:
-                    if pretty_path.endswith(suffix):
-                        pretty_path = pretty_path.removesuffix(suffix)
-                        break
+                pretty_path = get_public_path(pretty_path, config.index_files)
 
             # Calculate index priority
             priority = max(0.2, 1.2 - 0.2 * pretty_path.count("/"))

@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 
+from exception import StylusException
 from logger import *
 
 class Manifest:
@@ -56,6 +57,45 @@ class Manifest:
             self.data["fileHashes"].clear()
         if "datetimes" in self.data:
             self.data["datetimes"].clear()
+
+        # Clear collection output state
+        self.data.pop("generatedPaths", None)
+        self.data.pop("collectionHashes", None)
+
+    # ==== Generated output tracking ====
+
+    # Returns contained output path after rejecting symlinks
+    @staticmethod
+    def output_path(root: Path, relative: str) -> Path:
+        key = Path(relative)
+        path = root / key
+        if key.anchor or root not in path.parents or path.resolve() != path:
+            raise StylusException(f"Invalid output path: {relative!r}")
+        return path
+
+    # Returns previously generated output paths
+    def get_generated_paths(self) -> set[str]:
+        paths = self.data.get("generatedPaths", [])
+        if not isinstance(paths, list) or any(not isinstance(path, str) for path in paths):
+            raise StylusException("Invalid generatedPaths in build manifest")
+        return set(paths)
+
+    # Remove obsolete collection pages and empty parent directories
+    def prune_generated(self, output_dir: str, generated_paths: set[str]) -> None:
+        root = Path(output_dir)
+        stale_paths = self.get_generated_paths() - generated_paths
+
+        for relative in stale_paths:
+            path = self.output_path(root, relative)
+            path.unlink(missing_ok=True)
+
+            for parent in path.parents:
+                if parent == root:
+                    break
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
 
     # Gets the stored rendered value of a Datetime format, or None
     def get_datetime(self, fmt: str) -> str | None:

@@ -12,6 +12,7 @@ Stylus is a zero-bloat static site generator (SSG) for static HTML sites written
 Stylus/
 ├── src/
 │   ├── main.py        # CLI entry point and build lifecycle coordination
+│   ├── collections_data.py # Validates collection data and plans output paths
 │   ├── config.py      # Configuration parser, path validator, directory nesting checks
 │   ├── manifest.py    # Build manifest management (build-manifest.json)
 │   ├── tools.py       # Incremental copy, dependency tracking, sitemap generation, backup
@@ -57,10 +58,11 @@ Stylus/
      - Rebuilds dependent HTML pages when any referenced text file's mtime changes (newer or older) or when the text file is removed.
      - Syncs text file manifest entries after all copy decisions complete.
 
-4. **HTML Injection** (`injector.py:inject_html`):
+4. **HTML Injection** (`injector.py:HtmlRenderer`):
    - Loads components using cross-platform component names (`get_component_name`).
    - Recursively expands nested component references (`<$ Outer />` -> `<$ Inner />`) with cycle detection up to depth 50 (**N1**).
    - Replaces `<$ ComponentName />` syntax with component HTML, preserving indentation at each level.
+   - Renders collection entry pages and tracks regular pages that render a named collection.
    - Rejects unknown component names with `StylusException: Invalid component: '<name>'` (**M3**).
    - Replaces pseudo-components:
      - `<$ Datetime:"<strftime>" />`
@@ -82,7 +84,7 @@ Stylus/
 
 6. **Manifest & Sitemap** (`manifest.py`, `tools.py:build_sitemap`):
    - Generates `/sitemap.xml` with XML-escaped URLs and lastmod timestamps if `generateSitemap` is enabled.
-   - Prunes deleted output files from manifest.
+   - Prunes deleted source outputs and retires generated paths that are no longer in the collection plan.
    - Writes manifest atomically via `.tmp` file replacement (**M7**).
 
 ---
@@ -106,7 +108,7 @@ Stylus/
 | **M6** | Sitemap XML escaping | Escaped URLs with `xml.sax.saxutils.escape`. |
 | **M7** | Atomic manifest write | Write to `.tmp` file then `os.replace`. |
 | **M8** | Configured paths being files | `_validate_dir_path` checks `path.is_dir()`. |
-| **N1** | Circular component references / exponential memory exhaustion | DFS cycle detection before recursive expansion in `inject_html()` prevents exponential memory growth. |
+| **N1** | Circular component references / exponential memory exhaustion | Reject repeated component names in the active expansion stack and cap nesting depth. |
 | **N2** | Auditor rejects valid unquoted attribute values | `HTMLParser` natively parses unquoted HTML5 attribute values. |
 | **N3** | Decreased or preserved modification timestamps with content changes | Compare mtimes with `!=` and track SHA-256 content hashes in manifest for components, text files, and build/source assets (`filecmp.cmp`). Build files without saved hashes rebuild once for migration. |
 | **N4** | Component-name generation breaks on Windows | `get_component_name()` uses `Path.relative_to().parts` joined with `.`. |

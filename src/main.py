@@ -7,21 +7,106 @@ Date: April 23, 2026
 
 """
 
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from stat import S_ISREG
 from time import time
 import traceback
 
 from args import init_argparser
 from auditor import audit_html
+from collections_data import Entry, load_collections
 from config import get_config, load_config
 from exception import StylusException
-from injector import inject_html
+from injector import HtmlRenderer
 from logger import *
 from tools import *
 
-# Returns the exit code
+
+# ==== HTML build ====
+
+# Returns paths written by HTML build
+def build_pages(
+    config,
+    renderer: HtmlRenderer,
+    entries: dict[Path, Entry],
+    updated_files: tuple[str],
+) -> tuple[str, ...]:
+    input_dir = Path(config.input_dir)
+    output_dir = Path(config.output_dir)
+    changed = {Path(path) for path in updated_files if path.endswith(config.build_file_exts)}
+
+    # Load previous outputs and collect new render hashes
+    manifest = config.manifest
+    old_hashes = manifest.data.get("collectionHashes", {})
+    previous_generated = manifest.get_generated_paths()
+    new_hashes = {}
+    built = []
+
+    # Revisit pages that previously rendered collections
+    pages = changed.copy()
+    for relative in old_hashes.keys() - previous_generated:
+        if not relative.endswith(config.build_file_exts): continue
+
+        destination = manifest.output_path(output_dir, relative)
+        if (input_dir / relative).is_file():
+            pages.add(destination)
+
+    def write_page(destination: Path, body: str, track: bool, generated: bool = False) -> None:
+        relative = destination.relative_to(output_dir).as_posix()
+        contents = body.encode("utf-8")
+
+        if track:
+            # Verify collection output ownership and file type
+            manifest.output_path(output_dir, relative)
+            try:
+                current = destination.stat()
+            except FileNotFoundError:
+                current = None
+
+            if current is not None:
+                if generated and relative not in previous_generated:
+                    raise StylusException(f"Collection output already exists: {relative!r}")
+                if not S_ISREG(current.st_mode) or current.st_nlink != 1:
+                    raise StylusException(f"Collection output is not an ordinary unshared file: {relative!r}")
+
+            # Preserve unchanged output, including downstream minification
+            digest = sha256(contents).hexdigest()
+            new_hashes[relative] = digest
+            if current is not None and destination not in changed and old_hashes.get(relative) == digest:
+                return
+
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(contents)
+        built.append(str(destination))
+        vlog(f"Built {destination}")
+
+    # Render source pages w/ updated collection data
+    for destination in sorted(pages):
+        source = input_dir / destination.relative_to(output_dir)
+        body = source.read_text(encoding="utf-8")
+        rendered, uses_collection = renderer.render(body, destination)
+        write_page(destination, rendered, uses_collection)
+
+    # Render generated pages after checking for alternate indexes
+    for destination, entry in entries.items():
+        if destination.name in config.index_files:
+            for name in config.index_files:
+                other = destination.with_name(name)
+                if other != destination and (other.exists() or other.is_symlink()):
+                    raise StylusException(f"Collection output conflicts with another index: {other}")
+
+        write_page(destination, renderer.render_entry(entry), track=True, generated=True)
+
+    config.manifest.data["collectionHashes"] = new_hashes
+    return tuple(built)
+
+
+# ==== Build lifecycle ====
+
+# Returns build exit code
 def main() -> int:
     # Debug profiling
     start = time()
@@ -43,49 +128,30 @@ def main() -> int:
     try:
         init_backup_state()
 
-        # 1. Copy source
-        updated_files = copy_source()
+        # Plan collection outputs before writing files
+        collections = load_collections(config)
+        components = read_components()
+        renderer = HtmlRenderer(collections, components)
+        output_dir = Path(config.output_dir)
+        entries = {entry.path: entry for items in collections.values() for entry in items}
+        generated_paths = {path.relative_to(output_dir).as_posix() for path in entries}
 
-        # Handle if already up-to-date
-        if updated_files is None:
-            # Prune manifest
-            config.manifest.prune(config)
-
-            # Build sitemap.xml since deleted files from manifest.prune may persist in sitemap.xml
-            files = [str(p) for p in Path(config.output_dir).rglob("*") if p.is_file()]
-            sitemap_path = os.path.join( config.output_dir, "sitemap.xml" )
-            if config.generate_sitemap:
-                sitemap_files = tuple([f for f in files if f.endswith(config.sitemap_file_exts)])
-                build_sitemap(sitemap_path, sitemap_files)
-            else:
-                if os.path.exists( sitemap_path ):
-                    os.remove( sitemap_path )
-                config.manifest.remove(os.path.abspath(sitemap_path))
-
-            # Export manifest
-            if config.manifest.export() == 1:
-                restore_output_from_backup()
-                return 1
-
-            return 0
-
-        # Otherwise, out-of-date
-        files = [str(p) for p in Path(config.output_dir).rglob("*")]
-
-        # 2. Build site from HTML skeleton
-        updated_build_files = tuple([f for f in updated_files if f.endswith(config.build_file_exts)])
-        inject_html(updated_build_files)
-
-        # 3. Run accessibility audit on newly generated files
-        if not get_args().a:
-            audit_html(updated_build_files)
-        else:
-            warn("Skipping HTML audit")
-
-        # 4. Prune manifest
+        # Copy source and prune deleted ordinary pages
+        updated_files = copy_source(generated_paths, components)
         config.manifest.prune(config)
 
-        # 5. Build sitemap.xml
+        # Render source and collection pages
+        updated_build_files = build_pages(config, renderer, entries, updated_files)
+        config.manifest.data["generatedPaths"] = sorted(generated_paths)
+
+        # Audit changed pages
+        if updated_build_files:
+            if not get_args().a:
+                audit_html(updated_build_files)
+            else:
+                warn("Skipping HTML audit")
+
+        # Build sitemap after retiring obsolete outputs
         sitemap_path = os.path.join( config.output_dir, "sitemap.xml" )
         if config.generate_sitemap:
             files = [str(p) for p in Path(config.output_dir).rglob("*") if p.is_file()]
@@ -99,7 +165,7 @@ def main() -> int:
                 os.remove( sitemap_path )
             config.manifest.remove(os.path.abspath(sitemap_path))
 
-        # 6. Export manifest
+        # Persist manifest after successful build
         if config.manifest.export() == 1:
             restore_output_from_backup()
             return 1
