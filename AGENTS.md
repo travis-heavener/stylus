@@ -83,7 +83,7 @@ Stylus/
    - Validates `img` tags (`alt=""`, `alt='...'`, `alt="val"`, `alt=val`, boolean `alt`).
 
 6. **Manifest & Sitemap** (`manifest.py`, `tools.py:build_sitemap`):
-   - Generates `/sitemap.xml` with XML-escaped URLs and lastmod timestamps if `generateSitemap` is enabled.
+   - Generates `/sitemap.xml` with XML-escaped URLs if `generateSitemap` is enabled. Include lastmod timestamps unless `sitemapLastmod` is false.
    - Prunes deleted source outputs and retires generated paths that are no longer in the collection plan.
    - Writes manifest atomically via `.tmp` file replacement (**M7**).
 

@@ -9,6 +9,7 @@
     "indexFiles": [ "index.html", "index.htm", "index.php" ],
 
     "generateSitemap": true,
+    "sitemapLastmod": true,
     "truncateSitemapIndexFiles": true,
     "sitemapIgnore": [],
 

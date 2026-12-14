@@ -89,6 +89,11 @@ Example:
 
 Controls whether a `/sitemap.xml` file is generated in the root of outputDir.
 
+### sitemapLastmod: boolean (optional)
+
+Include modification timestamps in sitemap entries. Defaults to `true`.
+Set to `false` to omit all `<lastmod>` elements.
+
 ### truncateSitemapIndexFiles: boolean
 
 Determines whether index.html is removed from URLs in the generated sitemap.

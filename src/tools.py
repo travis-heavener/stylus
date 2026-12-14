@@ -449,7 +449,7 @@ def restore_output_from_backup() -> bool:
         err(f"CRITICAL: Intact backup of previous output has been preserved at '{config.backup_dir}' for manual recovery.")
         return False
 
-# Creates public/sitemap.xml with update timestamps for all HTML files
+# Creates sitemap.xml for configured output files
 def build_sitemap(sitemap_path: str, files: tuple[str]) -> None:
     config = get_config()
 
@@ -462,7 +462,7 @@ def build_sitemap(sitemap_path: str, files: tuple[str]) -> None:
             """<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.sitemaps.org/schemas/sitemap/0.9 http://www.sitemaps.org/schemas/sitemap/0.9/sitemap.xsd">\n"""
         )
 
-        # Get mod time of all files
+        # Write URL entries
         for file in files:
             # Determine "pretty" path
             rel_posix = Path(file).relative_to(config.output_dir).as_posix()
@@ -478,16 +478,16 @@ def build_sitemap(sitemap_path: str, files: tuple[str]) -> None:
             # Calculate index priority
             priority = max(0.2, 1.2 - 0.2 * pretty_path.count("/"))
 
-            # Determine timestamp
-            mtime = os.path.getmtime(file)
-            dt = datetime.fromtimestamp(mtime, tz=timezone.utc).replace(microsecond=0)
-            timestamp = dt.isoformat()
-
-            # Write
+            # Write URL and optional modification timestamp
             f.write(f"""    <url>
         <loc>{ xml.sax.saxutils.escape(config.base_address + pretty_path.removeprefix("/")) }</loc>
-        <lastmod>{timestamp}</lastmod>
-        <priority>{priority:.2f}</priority>
+""")
+            if config.sitemap_lastmod:
+                mtime = os.path.getmtime(file)
+                dt = datetime.fromtimestamp(mtime, tz=timezone.utc).replace(microsecond=0)
+                f.write(f"        <lastmod>{dt.isoformat()}</lastmod>\n")
+
+            f.write(f"""        <priority>{priority:.2f}</priority>
     </url>\n""")
 
         # Close sitemap

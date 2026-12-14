@@ -137,6 +137,9 @@ class _Config:
 
             # Sitemap fields
             self.generate_sitemap = data["generateSitemap"]
+            self.sitemap_lastmod = data.get("sitemapLastmod", True)
+            if not isinstance(self.sitemap_lastmod, bool):
+                raise ValueError("sitemapLastmod must be a boolean")
             self.sitemap_ignore: list[str] = data["sitemapIgnore"]
             self.truncate_sitemap_index_files = data["truncateSitemapIndexFiles"]
 
