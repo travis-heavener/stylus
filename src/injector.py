@@ -148,7 +148,7 @@ class HtmlRenderer:
                         if marker is None:
                             marker = f"__stylus_html_{uuid4().hex}_"
                         rendered = f"{marker}{len(fragments)}__"
-                        fragments.append(fragment)
+                        fragments.append(inject_cache_bust(str(path), fragment))
 
                 indent = match["indent"] or ""
                 return indent + rendered.replace("\n", "\n" + indent)
@@ -196,6 +196,13 @@ def inject_pseudos(current_path: str | None, body: str, component_name: str | No
         )
     except FileNotFoundError as e:
         raise StylusException(f"Failed to resolve TextFile pseudo-component\nFileNotFoundError: {e}")
+
+    return inject_cache_bust(current_path, body, component_name)
+
+
+# Resolve cache-bust attributes without expanding other pseudo-components
+def inject_cache_bust(current_path: str | None, body: str, component_name: str | None = None) -> str:
+    config = get_config()
 
     # Cache bust pseudo-attributes
     try:

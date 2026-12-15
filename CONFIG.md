@@ -50,7 +50,7 @@ Render one page per entry in a JSON array. Entries with `"draft": true` are skip
 Use these directives in collection templates and components:
 
 - `<$ Value:"item.title" />` escapes text for HTML and ordinary quoted text attributes. For links, use `route.url` or `route.canonical`.
-- `<$ HtmlFile:"item.bodyFile" />` inserts a trusted UTF-8 `.html` or `.htm` fragment verbatim. The file must resolve inside the JSON file's directory.
+- `<$ HtmlFile:"item.bodyFile" />` inserts a trusted UTF-8 `.html` or `.htm` fragment. Cache-bust pseudo-attributes are processed; other Stylus directives remain literal. The file must resolve inside the JSON file's directory. Use web-root-relative asset paths for portable fragments.
 - `<$ Each:"blog","Blog.PostCard" />` renders published entries in JSON order, including on ordinary pages. `<$ Each:"item.tags","Blog.Tag" />` loops over an entry array, binding `item` to each element and keeping the article's `route`.
 
 ### buildExtensions: array[string]
